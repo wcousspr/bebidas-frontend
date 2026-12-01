@@ -120,6 +120,19 @@ export function needsStockReview(item: CartItem) {
   return item.availability === "available" && !!item.product && item.quantity > item.product.quantity;
 }
 
+export function estimateCartTotal(items: CartItem[]): number | null {
+  let total = 0;
+  for (const item of items) {
+    const price = item.product?.price;
+    if (price === undefined || !Number.isFinite(price) || price < 0 ||
+        item.availability === "unavailable" || needsStockReview(item)) {
+      return null;
+    }
+    total += price * item.quantity;
+  }
+  return Number.isFinite(total) ? total : null;
+}
+
 export function addCartItem(
   items: CartItem[],
   catalog: KnownProducts | null,

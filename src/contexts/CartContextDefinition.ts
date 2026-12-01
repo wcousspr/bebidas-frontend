@@ -20,7 +20,7 @@ interface CartContextType {
     fail: () => void;
   } | null;
   totalItems: number;
-  totalPrice: number | null;
+  estimatedTotal: number | null;
 }
 
 export const CartContext = createContext<CartContextType | undefined>(undefined);
