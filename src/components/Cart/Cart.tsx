@@ -49,7 +49,7 @@ export default function Cart({ onClose }: CartProps) {
     syncStatus,
     storageError,
     totalItems,
-    totalPrice,
+    estimatedTotal,
   } = useCart();
 
   const [checkout, setCheckout] = useState<CheckoutStatus | null>(null);
@@ -522,7 +522,7 @@ export default function Cart({ onClose }: CartProps) {
           <div className="cart-footer">
             <div className="cart-total">
               <span>Total estimado</span>
-              <strong>{totalPrice === null || !pricesVisible ? "A confirmar" : formatCurrency(totalPrice)}</strong>
+              <strong>{estimatedTotal === null ? "A confirmar" : formatCurrency(estimatedTotal)}</strong>
             </div>
 
             <div className="cart-checkout-status" role="status">

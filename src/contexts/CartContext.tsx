@@ -4,7 +4,7 @@ import { siteConfig } from "../config/site";
 import { getPublicCatalog, invalidateCatalog } from "../services/product";
 import { CartContext, type CartSyncStatus } from "./CartContextDefinition";
 import {
-  addCartItem, indexProducts, needsStockReview, readCart, reconcileCart, rememberCatalog,
+  addCartItem, estimateCartTotal, indexProducts, needsStockReview, readCart, reconcileCart, rememberCatalog,
   serializeCart, type CartItem, type KnownProducts,
 } from "./cartState";
 
@@ -149,10 +149,6 @@ export function CartProvider({ children }: { children: ReactNode }) {
     ));
   }
 
-  const canShowTotal = syncStatus === "ready" && items.every((item) =>
-    item.availability === "available" && !needsStockReview(item)
-  );
-
   return (
     <CartContext.Provider value={{
       items,
@@ -167,9 +163,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       acceptPriceChanges,
       beginCheckoutValidation,
       totalItems: items.reduce((total, item) => total + item.quantity, 0),
-      totalPrice: canShowTotal
-        ? items.reduce((total, item) => total + (item.product?.price ?? 0) * item.quantity, 0)
-        : null,
+      estimatedTotal: estimateCartTotal(items),
     }}>
       {children}
     </CartContext.Provider>
