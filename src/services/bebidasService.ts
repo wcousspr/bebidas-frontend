@@ -1,5 +1,6 @@
 ﻿import { AdminError, getAdminData, type AdminRequest } from "./adminRequest";
 import { invalidateCatalog } from "./product";
+import { getEditSnapshot, versionHeaders, type EditSnapshot } from "./adminSnapshot";
 
 export interface Bebida {
   id: number;
@@ -25,6 +26,25 @@ export interface CreateBebida {
   description?: string | null;
 }
 
+export interface BebidaEdicao extends CreateBebida {
+  id: number;
+  description: string | null;
+  imageUrl: string | null;
+}
+
+function isBebidaEdicao(value: unknown): value is BebidaEdicao {
+  if (!value || typeof value !== "object") return false;
+  const data = value as Partial<BebidaEdicao>;
+  return typeof data.name === "string" && Number.isFinite(data.price) &&
+    Number.isInteger(data.quantity) && Number.isInteger(data.categoryId) &&
+    (data.description === null || typeof data.description === "string") &&
+    (data.imageUrl === null || typeof data.imageUrl === "string");
+}
+
+export function getBebidaEdicao(id: number, request: AdminRequest, signal: AbortSignal) {
+  return getEditSnapshot("/api/bebidas/" + id, id, request, signal, isBebidaEdicao);
+}
+
 export async function criarBebida(bebida: CreateBebida, request: AdminRequest): Promise<number | null> {
   const result = await request("/api/bebidas", {
     method: "POST",
@@ -39,23 +59,27 @@ export async function criarBebida(bebida: CreateBebida, request: AdminRequest): 
   return null;
 }
 
-export async function uploadImagemBebida(id: number, arquivo: File, request: AdminRequest) {
+export async function uploadImagemBebida(snapshot: EditSnapshot<BebidaEdicao>, arquivo: File, request: AdminRequest) {
   const formData = new FormData();
   formData.append("file", arquivo);
-  await request(`/api/bebidas/${id}/imagem`, { method: "POST", body: formData });
+  await request(`/api/bebidas/${snapshot.data.id}/imagem`, {
+    method: "POST", headers: versionHeaders(snapshot.etag), body: formData,
+  });
   invalidateCatalog();
 }
 
-export async function atualizarBebida(id: number, bebida: CreateBebida, request: AdminRequest) {
-  await request(`/api/bebidas/${id}`, {
+export async function atualizarBebida(snapshot: EditSnapshot<BebidaEdicao>, bebida: CreateBebida, request: AdminRequest) {
+  await request(`/api/bebidas/${snapshot.data.id}`, {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...versionHeaders(snapshot.etag) },
     body: JSON.stringify(bebida),
   });
   invalidateCatalog();
 }
 
-export async function excluirBebida(id: number, request: AdminRequest) {
-  await request(`/api/bebidas/${id}`, { method: "DELETE" });
+export async function excluirBebida(snapshot: EditSnapshot<BebidaEdicao>, request: AdminRequest) {
+  await request(`/api/bebidas/${snapshot.data.id}`, {
+    method: "DELETE", headers: versionHeaders(snapshot.etag),
+  });
   invalidateCatalog();
 }
