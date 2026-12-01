@@ -2,11 +2,16 @@ import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { useAdminMutation, useAdminQuery } from "./useAdminOperations";
 import {
   getCategorias,
+  getCategoriaEdicao,
   criarCategoria,
   atualizarCategoria,
   excluirCategoria,
   type Categoria,
 } from "../../services/categoriasService";
+
+import { needsVersionReview } from "../../services/adminRequest";
+import { AdminVersionPanel, VersionReview } from "./AdminVersionPanel";
+import { useEditSnapshot } from "./useEditSnapshot";
 import "./AdminCategorias.css";
 
 const listaVazia: Categoria[] = [];
@@ -21,7 +26,9 @@ export default function AdminCategorias() {
   const [nome, setNome] = useState("");
   const [busca, setBusca] = useState("");
   const [mostrarFormulario, setMostrarFormulario] = useState(false);
-  const [editandoId, setEditandoId] = useState<number | null>(null);
+  const versions = useEditSnapshot(getCategoriaEdicao);
+  const { workspace } = versions;
+  const bloquearTroca = ocupado || !!workspace?.reviewing;
   const [nomeEditado, setNomeEditado] = useState("");
   const categoriasFiltradas = useMemo(() => {
     const termo = busca.trim().toLocaleLowerCase("pt-BR");
@@ -32,23 +39,19 @@ export default function AdminCategorias() {
 
   useEffect(() => {
     if (mostrarFormulario) document.getElementById("ac-nome")?.focus();
-    if (editandoId !== null) document.getElementById(`ac-editar-${editandoId}`)?.focus();
-  }, [mostrarFormulario, editandoId]);
 
-  function iniciarEdicao(categoria: Categoria) {
-    if (ocupado) return;
-    setEditandoId(categoria.id);
-    setNomeEditado(categoria.name);
+  }, [mostrarFormulario]);
+
+  function abrir(id: number, modo: "edit" | "delete") {
+    if (bloquearTroca) return;
+    setMostrarFormulario(false);
     limparMensagens();
+    void versions.open(id, modo, (atual) => setNomeEditado(atual.name));
   }
 
-  function cancelarEdicao() {
-    setEditandoId(null);
-    setNomeEditado("");
-  }
-
-  function fecharEdicao() {
-    cancelarEdicao();
+  function fecharOperacao() {
+    if (operacao) return;
+    versions.close();
     document.getElementById("ac-busca")?.focus();
   }
 
@@ -63,15 +66,33 @@ export default function AdminCategorias() {
     return false;
   }
 
-  function salvarEdicao(id: number) {
-    return executar("edicao", id, async (request, current) => {
+
+  function salvarOperacao(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!workspace?.snapshot || workspace.reviewing || workspace.loading) return;
+    const { snapshot, id, mode } = workspace;
+    return executar(mode === "edit" ? "edicao" : "exclusao", id, async (request, current) => {
       const nomeLimpo = nomeEditado.trim();
-      if (!nomeValido(nomeLimpo)) return;
-      await atualizarCategoria(id, nomeLimpo, request);
+      try {
+        if (mode === "edit") {
+          if (!nomeValido(nomeLimpo)) return;
+          await atualizarCategoria(snapshot, nomeLimpo, request);
+        } else {
+          await excluirCategoria(snapshot, request);
+        }
+      } catch (err) {
+        if (current() && needsVersionReview(err)) versions.requireReview();
+        throw err;
+      }
       if (!current()) return;
-      setData((lista) => lista?.map((item) => item.id === id ? { ...item, name: nomeLimpo } : item));
-      cancelarEdicao();
-      setSuccess("Categoria atualizada com sucesso!");
+      fecharOperacao();
+      if (mode === "edit") {
+        setData((lista) => lista?.map((item) => item.id === id ? { ...item, name: nomeLimpo } : item));
+        setSuccess("Categoria atualizada com sucesso!");
+      } else {
+        setData((lista) => lista?.filter((item) => item.id !== id));
+        setSuccess("Categoria excluída com sucesso!");
+      }
     });
   }
 
@@ -89,17 +110,6 @@ export default function AdminCategorias() {
     });
   }
 
-  function handleExcluir(categoria: Categoria) {
-    return executar("exclusao", categoria.id, async (request, current) => {
-      await excluirCategoria(categoria.id, request);
-      if (!current()) return;
-      setData((lista) => lista?.filter((item) => item.id !== categoria.id));
-      setSuccess("Categoria excluída com sucesso!");
-    }, () => window.confirm(
-      `Tem certeza que deseja excluir a categoria "${categoria.name}"?\n\nCategorias com bebidas vinculadas não podem ser excluídas.`
-    ));
-  }
-
   return (
     <div className="admin-categorias">
       <header className="ac-header">
@@ -112,10 +122,11 @@ export default function AdminCategorias() {
           className="ac-button ac-button-primary"
           id="ac-nova"
           onClick={() => {
+            versions.close();
             setMostrarFormulario((anterior) => !anterior);
             limparMensagens();
           }}
-          disabled={ocupado || !data}
+          disabled={bloquearTroca || !data}
           aria-expanded={mostrarFormulario}
           aria-controls="ac-formulario"
         >
@@ -164,6 +175,70 @@ export default function AdminCategorias() {
         </section>
       )}
 
+
+      {workspace && (
+        <AdminVersionPanel key={workspace.mode + workspace.id} close={fecharOperacao}
+          ready={!!workspace.snapshot && !workspace.loading && !workspace.reviewing && !ocupado}
+          title={workspace.mode === "edit" ? "Editar categoria" : "Excluir categoria"}>
+          {workspace.loading && <p role="status">Carregando dados de edição…</p>}
+          {workspace.error && <p className="ac-message ac-message-error" role="alert">{workspace.error}</p>}
+          {!workspace.loading && !workspace.original && (
+            <div className="admin-version-actions">
+              <button type="button" disabled={ocupado} onClick={() => abrir(workspace.id,
+                workspace.mode === "delete" ? "delete" : "edit")}>Tentar novamente</button>
+            </div>
+          )}
+          {workspace.original && (
+            <form onSubmit={salvarOperacao}>
+              {workspace.mode === "edit" ? (
+                <div className="ac-field">
+                  <label htmlFor="ac-nome-edicao">Nome da categoria</label>
+                  <input id="ac-nome-edicao" value={nomeEditado} minLength={2} maxLength={100} data-version-focus
+                    required readOnly={workspace.reviewing} disabled={ocupado}
+                    onChange={(event) => setNomeEditado(event.target.value)} />
+                </div>
+              ) : (
+                <p>Excluir <strong>{workspace.original.name}</strong> (#{workspace.id})?
+                  Categorias com bebidas vinculadas não podem ser excluídas.</p>
+              )}
+              {!workspace.reviewing && (
+                <div className="ac-actions">
+                  <button type="submit" className={"ac-button " + (workspace.mode === "edit" ? "ac-button-primary" : "ac-button-danger")}
+                    data-version-focus={workspace.mode === "delete" || undefined}
+                    disabled={ocupado || workspace.loading || !workspace.snapshot}>
+                    {workspace.mode === "edit" ? "Salvar alterações" : "Confirmar exclusão"}
+                  </button>
+                </div>
+              )}
+            </form>
+          )}
+          {workspace.reviewing && !workspace.loading && (
+            <div className="admin-version-actions">
+              <button type="button" disabled={!!operacao} onClick={versions.review}>Consultar versão atual</button>
+            </div>
+          )}
+          {workspace.latest && workspace.original && (
+            <VersionReview editing={workspace.mode === "edit"} disabled={ocupado}
+              fields={[{ key: "name", label: "Nome", original: workspace.original.name,
+                draft: workspace.mode === "edit" ? nomeEditado.trim() : undefined, current: workspace.latest.data.name }]}
+              acceptLabel={workspace.mode === "edit" ? "Aplicar revisão ao formulário" : "Revisar nova confirmação"}
+              accept={(keep) => {
+                if (!keep.has("name")) setNomeEditado(workspace.latest!.data.name);
+                versions.accept(workspace.latest!);
+                setError("");
+              }}
+              discard={workspace.mode === "edit" ? () => {
+                setNomeEditado(workspace.latest!.data.name);
+                versions.accept(workspace.latest!);
+                setError("");
+              } : undefined} />
+          )}
+          <div className="admin-version-actions">
+            <button type="button" disabled={!!operacao} onClick={fecharOperacao}>Cancelar</button>
+          </div>
+        </AdminVersionPanel>
+      )}
+
       <section className="ac-panel" aria-labelledby="ac-list-title">
         <div className="ac-list-heading">
           <h2 id="ac-list-title">Categorias cadastradas</h2>
@@ -189,37 +264,6 @@ export default function AdminCategorias() {
           <ul className="ac-list">
             {categoriasFiltradas.map((categoria) => (
               <li className="ac-item" key={categoria.id}>
-                {editandoId === categoria.id ? (
-                  <div className="ac-edit">
-                    <div className="ac-field">
-                      <label htmlFor={`ac-editar-${categoria.id}`}>Nome da categoria</label>
-                      <input
-                        id={`ac-editar-${categoria.id}`}
-                        type="text"
-                        value={nomeEditado}
-                        onChange={(e) => setNomeEditado(e.target.value)}
-                        minLength={2}
-                        maxLength={100}
-                        disabled={ocupado}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            void salvarEdicao(categoria.id);
-                          }
-                          if (e.key === "Escape" && !ocupado) fecharEdicao();
-                        }}
-                      />
-                    </div>
-                    <div className="ac-actions">
-                      <button type="button" className="ac-button ac-button-primary" onClick={() => salvarEdicao(categoria.id)} disabled={ocupado}>
-                        {operacao?.tipo === "edicao" ? "Salvando..." : "Salvar alterações"}
-                      </button>
-                      <button type="button" className="ac-button ac-button-secondary" onClick={fecharEdicao} disabled={ocupado}>
-                        Cancelar
-                      </button>
-                    </div>
-                  </div>
-                ) : (
                   <div className="ac-item-content">
                     <div className="ac-item-details">
                       <div className="ac-item-icon" aria-hidden="true">▦</div>
@@ -229,15 +273,14 @@ export default function AdminCategorias() {
                       </div>
                     </div>
                     <div className="ac-actions">
-                      <button type="button" className="ac-button ac-button-secondary" onClick={() => iniciarEdicao(categoria)} disabled={ocupado}>
+                      <button type="button" className="ac-button ac-button-secondary" onClick={() => abrir(categoria.id, "edit")} disabled={bloquearTroca}>
                         Editar
                       </button>
-                      <button type="button" className="ac-button ac-button-danger" onClick={() => handleExcluir(categoria)} disabled={ocupado} aria-label={`Excluir ${categoria.name}`}>
+                      <button type="button" className="ac-button ac-button-danger" onClick={() => abrir(categoria.id, "delete")} disabled={bloquearTroca} aria-label={`Excluir ${categoria.name}`}>
                         {operacao?.tipo === "exclusao" && operacao.id === categoria.id ? "Excluindo..." : "Excluir"}
                       </button>
                     </div>
                   </div>
-                )}
               </li>
             ))}
           </ul>

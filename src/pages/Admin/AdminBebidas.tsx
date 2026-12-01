@@ -5,12 +5,19 @@ import { getCategorias, type Categoria } from "../../services/categoriasService"
 import {
   criarBebida,
   getBebidas,
+  getBebidaEdicao,
   uploadImagemBebida,
   atualizarBebida,
   excluirBebida,
   type Bebida,
+  type BebidaEdicao,
   type CreateBebida,
 } from "../../services/bebidasService";
+
+import { needsVersionReview, type AdminRequest } from "../../services/adminRequest";
+import type { EditSnapshot } from "../../services/adminSnapshot";
+import { AdminVersionPanel, VersionReview, type VersionField } from "./AdminVersionPanel";
+import { useEditSnapshot } from "./useEditSnapshot";
 import "./AdminBebidas.css";
 
 type Formulario = {
@@ -28,6 +35,55 @@ const formularioVazio: Formulario = {
   categoryId: "",
   description: "",
 };
+
+
+const camposEdicao = {
+  name: "Nome",
+  price: "Preço (R$)",
+  quantity: "Estoque",
+  categoryId: "Categoria (ID)",
+  description: "Descrição",
+} satisfies Record<keyof Formulario, string>;
+
+const chavesEdicao = Object.keys(camposEdicao) as (keyof Formulario)[];
+
+function preencher(dados: Readonly<BebidaEdicao>): Formulario {
+  return {
+    name: dados.name,
+    price: String(dados.price),
+    quantity: String(dados.quantity),
+    categoryId: String(dados.categoryId),
+    description: dados.description ?? "",
+  };
+}
+
+function valoresComparaveis(rascunho: Formulario, original: Readonly<BebidaEdicao>): Formulario {
+  const valores = { ...rascunho, name: rascunho.name.trim(), description: rascunho.description.trim() };
+  for (const chave of ["price", "quantity", "categoryId"] as const) {
+    if (valores[chave] !== "" && Number.isFinite(Number(valores[chave]))) {
+      valores[chave] = String(Number(valores[chave]));
+    }
+  }
+  const base = preencher(original);
+  for (const chave of chavesEdicao) {
+    if (rascunho[chave] === base[chave]) valores[chave] = base[chave];
+  }
+  return valores;
+}
+
+function compararBebida(original: Readonly<BebidaEdicao>, atual: Readonly<BebidaEdicao>,
+  rascunho?: Formulario, arquivo?: File | null) {
+  const base = preencher(original);
+  const atualizados = preencher(atual);
+  const campos: VersionField[] = chavesEdicao.map((key) => ({
+    key, label: camposEdicao[key], original: base[key], draft: rascunho?.[key], current: atualizados[key],
+  }));
+  campos.push({
+    key: "imageUrl", label: "Imagem no catálogo", original: original.imageUrl ?? "", current: atual.imageUrl ?? "",
+    draft: arquivo ? "Arquivo selecionado: " + arquivo.name : undefined,
+  });
+  return campos;
+}
 
 const limiteDescricao = 1000;
 const listaVazia: Bebida[] = [];
@@ -108,18 +164,18 @@ export default function AdminBebidas() {
   const [cadastro, setCadastro] = useState<Formulario>(formularioVazio);
   const [imagemCadastro, setImagemCadastro] = useState<File | null>(null);
   const [edicao, setEdicao] = useState<Formulario>(formularioVazio);
-  const [editandoId, setEditandoId] = useState<number | null>(null);
-  const [arquivos, setArquivos] = useState<Record<number, File>>({});
-  const [imagemPendenteId, setImagemPendenteId] = useState<number | null>(null);
+
+  const versions = useEditSnapshot(getBebidaEdicao);
+  const { workspace } = versions;
+  const [arquivoEdicao, setArquivoEdicao] = useState<File | null>(null);
+  const bloquearTroca = ocupado || !!arquivoEdicao || !!workspace?.reviewing;
   const [busca, setBusca] = useState("");
   const [filtroCategoria, setFiltroCategoria] = useState("");
   const categoriaFiltrada = categorias.find((item) => String(item.id) === filtroCategoria)?.name;
-  const bebidaPendente = bebidas.find((item) => item.id === imagemPendenteId);
 
   useEffect(() => {
     if (mostrarCadastro) document.getElementById("cadastro-nome")?.focus();
-    if (editandoId !== null) document.getElementById(`editar-${editandoId}-nome`)?.focus();
-  }, [mostrarCadastro, editandoId]);
+  }, [mostrarCadastro]);
 
   const bebidasFiltradas = useMemo(() => {
     const termo = busca.trim().toLocaleLowerCase("pt-BR");
@@ -129,159 +185,178 @@ export default function AdminBebidas() {
     );
   }, [bebidas, busca, categoriaFiltrada]);
 
-  function iniciarEdicao(bebida: Bebida) {
-    if (ocupado) return;
-    const correspondentes = categorias.filter((categoria) => categoria.name === bebida.category);
-    if (correspondentes.length !== 1) {
-      setError("Não foi possível identificar uma categoria única para esta bebida. Verifique as categorias cadastradas.");
-      return;
-    }
+
+  function abrir(id: number, modo: "edit" | "delete" | "upload") {
+    if (bloquearTroca) return;
     setMostrarCadastro(false);
-    setEditandoId(bebida.id);
-    setEdicao({
-      name: bebida.name,
-      price: String(bebida.price),
-      quantity: String(bebida.quantity),
-      categoryId: String(correspondentes[0].id),
-      description: bebida.description ?? "",
-    });
     limparMensagens();
+    void versions.open(id, modo, (atual) => setEdicao(preencher(atual)));
   }
 
-  function cancelarEdicao() {
-    if (editandoId !== null) document.getElementById(`editar-bebida-${editandoId}`)?.focus();
-    setEditandoId(null);
-    setEdicao(formularioVazio);
+  function fecharOperacao() {
+    versions.close();
+    setArquivoEdicao(null);
+    document.getElementById("buscar-bebidas")?.focus();
   }
 
-
-  function selecionarImagemCadastro(arquivo: File | null) {
+  function selecionarImagem(arquivo: File | null, selecionar: (arquivo: File | null) => void) {
     if (ocupado) return;
     const erro = arquivo ? validarImagem(arquivo) : "";
-    if (!erro) setImagemCadastro(arquivo);
+    if (!erro) selecionar(arquivo);
     setError(erro);
   }
 
-  function selecionarArquivo(id: number, arquivo: File | null) {
-    if (ocupado || !arquivo) return;
-    const erro = validarImagem(arquivo);
-    if (!erro) setArquivos((anteriores) => ({ ...anteriores, [id]: arquivo }));
-    setError(erro);
+  async function enviarImagem(snapshot: EditSnapshot<BebidaEdicao>, arquivo: File,
+    request: AdminRequest, current: () => boolean, mensagem: string) {
+    try {
+      await uploadImagemBebida(snapshot, arquivo, request);
+    } catch (err) {
+      if (!current()) return;
+      if (needsVersionReview(err)) versions.requireReview();
+      registrarErro(err);
+      return;
+    }
+    if (!current()) return;
+    fecharOperacao();
+    setSuccess(mensagem);
   }
 
-  function removerArquivo(id: number) {
-    setArquivos((anteriores) => {
-      const restantes = { ...anteriores };
-      delete restantes[id];
-      return restantes;
+  async function prepararUpload(esperado: BebidaEdicao, arquivo: File, request: AdminRequest,
+    current: () => boolean, confirmado: string, concluido: string) {
+    setArquivoEdicao(arquivo);
+    await versions.consult({
+      id: esperado.id, mode: "upload", original: esperado, loading: true, reviewing: true, confirmed: confirmado,
+    }, async (snapshot) => {
+      if (!current()) return;
+      if (chavesEdicao.some((chave) => esperado[chave] !== snapshot.data[chave]) ||
+        esperado.imageUrl !== snapshot.data.imageUrl) {
+        versions.showLatest(snapshot);
+        setError("A bebida mudou após a gravação. Revise a versão atual antes de enviar a imagem.");
+        return;
+      }
+      versions.accept(snapshot);
+      await enviarImagem(snapshot, arquivo, request, current, concluido);
     });
-    setImagemPendenteId((pendente) => pendente === id ? null : pendente);
+  }
+
+  function validar(formulario: Formulario) {
+    try {
+      return validarFormulario(formulario, categorias);
+    } catch (err) {
+      if (err instanceof Error) setError(err.message);
+      return null;
+    }
   }
 
   function handleCadastrar(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     return executar("cadastro", undefined, async (request, current) => {
-      let dados: CreateBebida;
-      try {
-        dados = validarFormulario(cadastro, categorias);
-      } catch (err) {
-        if (err instanceof Error) setError(err.message);
-        return;
-      }
-
+      const dados = validar(cadastro);
+      if (!dados) return;
       const id = await criarBebida(dados, request);
       if (!current()) return;
       setCadastro(formularioVazio);
       setImagemCadastro(null);
       setMostrarCadastro(false);
-      setSuccess("Bebida cadastrada com sucesso!");
 
       if (imagemCadastro && id !== null) {
-        try {
-          await uploadImagemBebida(id, imagemCadastro, request);
-          if (!current()) return;
-          setSuccess("Bebida e imagem cadastradas com sucesso!");
-        } catch (err) {
-          if (!current()) return;
-          setArquivos((anteriores) => ({ ...anteriores, [id]: imagemCadastro }));
-          setImagemPendenteId(id);
-          registrarErro(err, `A bebida foi cadastrada (ID ${id}), mas o envio da imagem não foi confirmado.`);
+        await prepararUpload({ ...dados, id, description: dados.description ?? null, imageUrl: null },
+          imagemCadastro, request, current, "Bebida cadastrada com sucesso.", "Bebida e imagem cadastradas com sucesso!");
+      } else {
+        setSuccess("Bebida cadastrada com sucesso!");
+        if (imagemCadastro) {
+          setError("A API não retornou o identificador da bebida cadastrada. Localize a bebida na lista para selecionar e enviar a imagem.");
         }
-      } else if (imagemCadastro) {
-        setError("A bebida foi cadastrada, mas faltou o identificador para enviar a imagem. Localize a bebida na lista e selecione a imagem novamente.");
       }
-
-      await consultaBebidas.refresh();
+      if (current()) await consultaBebidas.refresh();
     });
   }
 
-  function handleSalvarEdicao(id: number) {
-    return executar("edicao", id, async (request, current) => {
-      let dados: CreateBebida;
+  function salvarOperacao(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!workspace?.snapshot || workspace.reviewing || workspace.loading) return;
+    const { id, mode, snapshot } = workspace;
+    return executar(mode, id, async (request, current) => {
       try {
-        dados = validarFormulario(edicao, categorias);
+        if (mode === "edit") {
+          const dados = validar(edicao);
+          if (!dados) return;
+          if (edicao.description === (snapshot.data.description ?? "")) dados.description = snapshot.data.description;
+          await atualizarBebida(snapshot, dados, request);
+          if (!current()) return;
+          if (arquivoEdicao) {
+            await prepararUpload({
+              ...snapshot.data, ...dados, description: dados.description ?? null,
+            }, arquivoEdicao, request, current, "Dados da bebida atualizados com sucesso.",
+              "Dados da bebida e imagem atualizados com sucesso!");
+          } else {
+            fecharOperacao();
+            setSuccess("Bebida atualizada com sucesso!");
+          }
+          if (current()) await consultaBebidas.refresh();
+        } else if (mode === "delete") {
+          await excluirBebida(snapshot, request);
+          if (!current()) return;
+          consultaBebidas.setData((lista) => lista?.filter((item) => item.id !== id));
+          fecharOperacao();
+          setSuccess("Bebida excluída com sucesso!");
+        } else if (arquivoEdicao) {
+          await enviarImagem(snapshot, arquivoEdicao, request, current, "Imagem enviada com sucesso!");
+          if (current()) await consultaBebidas.refresh();
+        }
       } catch (err) {
-        if (err instanceof Error) setError(err.message);
-        return;
+        if (current() && needsVersionReview(err)) versions.requireReview();
+        throw err;
       }
-      await atualizarBebida(id, dados, request);
-      if (!current()) return;
-      cancelarEdicao();
-      setSuccess("Bebida atualizada com sucesso!");
-      await consultaBebidas.refresh();
     });
   }
 
-  function handleExcluir(bebida: Bebida) {
-    return executar("exclusao", bebida.id, async (request, current) => {
-      await excluirBebida(bebida.id, request);
-      if (!current()) return;
-      consultaBebidas.setData((lista) => lista?.filter((item) => item.id !== bebida.id));
-      removerArquivo(bebida.id);
-      if (editandoId === bebida.id) cancelarEdicao();
-      setSuccess(`Bebida "${bebida.name}" excluída com sucesso!`);
-    }, () => window.confirm(`Tem certeza que deseja excluir "${bebida.name}"?\n\nO produto será removido do catálogo.`));
+  function aplicarRevisao(keep: Set<string>, descartar = false) {
+    const atual = workspace?.latest;
+    if (!atual) return;
+    if (workspace.mode === "edit") {
+      const revisado = preencher(atual.data);
+      for (const chave of chavesEdicao) {
+        if (keep.has(chave)) revisado[chave] = edicao[chave];
+      }
+      setEdicao(revisado);
+      if (descartar || (arquivoEdicao && workspace.original?.imageUrl !== atual.data.imageUrl && !keep.has("imageUrl"))) {
+        setArquivoEdicao(null);
+      }
+    }
+    versions.accept(atual);
+    setError("");
   }
 
-  function handleUploadImagem(id: number) {
-    return executar("upload", id, async (request, current) => {
-      const arquivo = arquivos[id];
-      if (!arquivo) return;
-      await uploadImagemBebida(id, arquivo, request);
-      if (!current()) return;
-      removerArquivo(id);
-      setSuccess("Imagem enviada com sucesso!");
-      await consultaBebidas.refresh();
-    });
-  }
-
-  function camposFormulario(form: Formulario, setForm: (form: Formulario) => void, prefixo: string) {
+  function camposFormulario(form: Formulario, setForm: (form: Formulario) => void, prefixo: string, bloqueado = ocupado) {
     return (
       <div className="bebidas-form-grid">
         <label className="bebidas-field bebidas-field-wide" htmlFor={`${prefixo}-nome`}>
           <span>Nome da bebida</span>
           <input id={`${prefixo}-nome`} type="text" value={form.name}
-            onChange={(e) => setForm({ ...form, name: e.target.value })}
-            minLength={2} maxLength={100} required disabled={ocupado} placeholder="Ex.: Coca-Cola 2L" />
+            data-version-focus onChange={(e) => setForm({ ...form, name: e.target.value })}
+            minLength={2} maxLength={100} required disabled={bloqueado} placeholder="Ex.: Coca-Cola 2L" />
         </label>
         <label className="bebidas-field" htmlFor={`${prefixo}-preco`}>
           <span>Preço (R$)</span>
           <input id={`${prefixo}-preco`} type="number" min="0.01" max="10000" step="0.01"
             value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })}
-            required disabled={ocupado} placeholder="12.90" />
+            required disabled={bloqueado} placeholder="12.90" />
         </label>
         <label className="bebidas-field" htmlFor={`${prefixo}-quantidade`}>
           <span>Quantidade em estoque</span>
           <input id={`${prefixo}-quantidade`} type="number" min="0" max="100000" step="1"
             value={form.quantity} onChange={(e) => setForm({ ...form, quantity: e.target.value })}
-            required disabled={ocupado} placeholder="100" />
+            required disabled={bloqueado} placeholder="100" />
         </label>
         <label className="bebidas-field bebidas-field-wide" htmlFor={`${prefixo}-categoria`}>
           <span>Categoria</span>
           <select id={`${prefixo}-categoria`} value={form.categoryId}
             onChange={(e) => setForm({ ...form, categoryId: e.target.value })}
-            required disabled={ocupado}>
+            required disabled={bloqueado}>
             <option value="">Selecione uma categoria</option>
+            {form.categoryId && !categorias.some((categoria) => String(categoria.id) === form.categoryId) &&
+              <option value={form.categoryId}>Categoria #{form.categoryId}</option>}
             {categorias.map((categoria) => (
               <option key={categoria.id} value={categoria.id}>{categoria.name}</option>
             ))}
@@ -295,7 +370,7 @@ export default function AdminBebidas() {
             maxLength={limiteDescricao}
             value={form.description}
             onChange={(e) => setForm({ ...form, description: e.target.value })}
-            disabled={ocupado}
+            disabled={bloqueado}
           />
         </label>
       </div>
@@ -310,12 +385,12 @@ export default function AdminBebidas() {
           <p>Cadastre e organize os produtos da distribuidora.</p>
         </div>
         <button className="bebidas-btn bebidas-btn-primary" type="button" id="nova-bebida" aria-expanded={mostrarCadastro}
-          disabled={ocupado || categorias.length === 0}
+          disabled={bloquearTroca || categorias.length === 0}
           onClick={() => {
             if (mostrarCadastro) {
               setMostrarCadastro(false);
             } else {
-              cancelarEdicao();
+              versions.close();
               setMostrarCadastro(true);
             }
             limparMensagens();
@@ -330,18 +405,6 @@ export default function AdminBebidas() {
       {(erroCarregamento || pendenteRevisao) && (
         <button type="button" className="bebidas-btn bebidas-btn-secondary" disabled={loading || !!operacao}
           onClick={reconciliar}>Consultar dados atualizados</button>
-      )}
-      {imagemPendenteId !== null && arquivos[imagemPendenteId] && (
-        <div className="bebidas-cadastro-preview">
-          <PreviewImagem arquivo={arquivos[imagemPendenteId]} />
-          <p>Imagem pendente para {bebidaPendente?.name ?? `bebida #${imagemPendenteId}`}.</p>
-          <button type="button" className="bebidas-btn bebidas-btn-secondary"
-            disabled={ocupado || !bebidaPendente} onClick={() => handleUploadImagem(imagemPendenteId)}>
-            {operacao?.tipo === "upload" && operacao.id === imagemPendenteId ? "Enviando..." : "Reenviar imagem"}
-          </button>
-          <button type="button" className="bebidas-btn bebidas-btn-secondary"
-            disabled={ocupado} onClick={() => removerArquivo(imagemPendenteId)}>Descartar imagem</button>
-        </div>
       )}
       {operacao && <p role="status">Processando operação…</p>}
       {loading && <p role="status">Carregando produtos e categorias...</p>}
@@ -375,7 +438,7 @@ export default function AdminBebidas() {
                     disabled={ocupado}
                     onChange={(e) => {
                       const arquivo = e.target.files?.[0] ?? null;
-                      selecionarImagemCadastro(arquivo);
+                      selecionarImagem(arquivo, setImagemCadastro);
                       e.target.value = "";
                     }}
                   />
@@ -389,7 +452,7 @@ export default function AdminBebidas() {
                       type="button"
                       className="bebidas-btn bebidas-btn-secondary"
                       disabled={ocupado}
-                      onClick={() => selecionarImagemCadastro(null)}
+                      onClick={() => selecionarImagem(null, setImagemCadastro)}
                     >
                       Remover imagem
                     </button>
@@ -414,6 +477,90 @@ export default function AdminBebidas() {
             </div>
           </form>
         </section>
+      )}
+
+
+      {workspace && (
+        <AdminVersionPanel key={workspace.mode + workspace.id}
+          title={workspace.mode === "edit" ? "Editar bebida" : workspace.mode === "delete" ? "Excluir bebida" : "Enviar imagem"}
+          ready={!!workspace.snapshot && !workspace.loading && !workspace.reviewing && !ocupado}
+          close={() => { if (!operacao && !arquivoEdicao) fecharOperacao(); }}>
+          {workspace.loading && <p role="status">Carregando dados de edição…</p>}
+          {workspace.confirmed && <p role="status">{workspace.confirmed} O envio da imagem ainda não foi confirmado.</p>}
+          {workspace.error && <p className="bebidas-alert bebidas-alert-error" role="alert">{workspace.error}</p>}
+          {!workspace.loading && !workspace.original && (
+            <div className="admin-version-actions">
+              <button type="button" disabled={ocupado} onClick={() => abrir(workspace.id, workspace.mode)}>Tentar novamente</button>
+            </div>
+          )}
+          {workspace.original && (
+            <form onSubmit={salvarOperacao}>
+              {workspace.mode === "edit" ? camposFormulario(edicao, setEdicao, "editar", ocupado || workspace.reviewing) : (
+                <p><strong>{workspace.original.name}</strong> (#{workspace.id}) · {formatarMoeda(workspace.original.price)}
+                  {" · "}{workspace.original.quantity} em estoque · Categoria #{workspace.original.categoryId}
+                  {workspace.original.description && <> · {workspace.original.description}</>}</p>
+              )}
+              {workspace.original.imageUrl && (
+                <div className="bebidas-product-image">
+                  <ProductImage src={workspace.original.imageUrl} alt="Imagem da versão apresentada" profile="admin" placeholder="Sem imagem" />
+                </div>
+              )}
+              {workspace.mode !== "delete" && (
+                <div className="bebidas-cadastro-imagem">
+                  <label className="bebidas-field">
+                    <span>Selecionar imagem</span>
+                    <input type="file" accept="image/jpeg,image/png,image/webp"
+                      data-version-focus={workspace.mode === "upload" || undefined}
+                      disabled={ocupado || workspace.reviewing}
+                      onChange={(event) => {
+                        selecionarImagem(event.target.files?.[0] ?? null, setArquivoEdicao);
+                        event.target.value = "";
+                      }} />
+                  </label>
+                  {arquivoEdicao && (
+                    <div className="bebidas-cadastro-preview">
+                      <PreviewImagem arquivo={arquivoEdicao} />
+                      <span>{arquivoEdicao.name}</span>
+                      <button type="button" className="bebidas-btn bebidas-btn-secondary" disabled={!!operacao}
+                        onClick={() => selecionarImagem(null, setArquivoEdicao)}>Remover seleção</button>
+                    </div>
+                  )}
+                </div>
+              )}
+              {!workspace.reviewing && (
+                <div className="bebidas-actions">
+                  <button type="submit"
+                    data-version-focus={workspace.mode === "delete" || undefined}
+                    className={"bebidas-btn " + (workspace.mode === "delete" ? "bebidas-btn-danger" : "bebidas-btn-primary")}
+                    disabled={ocupado || workspace.loading || !workspace.snapshot || (workspace.mode === "upload" && !arquivoEdicao)}>
+                    {workspace.mode === "edit" ? (arquivoEdicao ? "Salvar alterações e enviar imagem" : "Salvar alterações")
+                      : workspace.mode === "delete" ? "Confirmar exclusão" : "Enviar imagem"}
+                  </button>
+                </div>
+              )}
+            </form>
+          )}
+          {workspace.reviewing && !workspace.loading && (
+            <div className="admin-version-actions">
+              <button type="button" disabled={!!operacao} onClick={versions.review}>Consultar versão atual</button>
+            </div>
+          )}
+          {workspace.latest && workspace.original && (
+            <VersionReview editing={workspace.mode === "edit"} disabled={ocupado}
+              fields={compararBebida(workspace.original, workspace.latest.data,
+                workspace.mode === "edit" ? valoresComparaveis(edicao, workspace.original) : undefined,
+                workspace.mode === "edit" ? arquivoEdicao : undefined)}
+              acceptLabel={workspace.mode === "edit" ? "Aplicar revisão ao formulário"
+                : workspace.mode === "delete" ? "Revisar nova confirmação" : "Usar versão atual para o envio"}
+              accept={aplicarRevisao}
+              discard={workspace.mode === "edit" ? () => aplicarRevisao(new Set(), true) : undefined} />
+          )}
+          <div className="admin-version-actions">
+            <button type="button" disabled={!!operacao} onClick={fecharOperacao}>
+              {arquivoEdicao ? "Fechar e descartar imagem selecionada" : "Cancelar"}
+            </button>
+          </div>
+        </AdminVersionPanel>
       )}
 
       {consultaBebidas.data && (
@@ -466,54 +613,21 @@ export default function AdminBebidas() {
                     </div>
                     <div className="bebidas-product-actions">
                       <button type="button" className="bebidas-btn bebidas-btn-secondary"
-                        id={`editar-bebida-${bebida.id}`} onClick={() => iniciarEdicao(bebida)} disabled={ocupado}>
+                        id={`editar-bebida-${bebida.id}`} onClick={() => abrir(bebida.id, "edit")} disabled={bloquearTroca}>
                         Editar
                       </button>
                       <button type="button" className="bebidas-btn bebidas-btn-danger"
-                        onClick={() => handleExcluir(bebida)} disabled={ocupado} aria-label={`Excluir ${bebida.name}`}>
-                        {operacao?.tipo === "exclusao" && operacao.id === bebida.id ? "Excluindo..." : "Excluir"}
+                        onClick={() => abrir(bebida.id, "delete")} disabled={bloquearTroca} aria-label={`Excluir ${bebida.name}`}>
+                        Excluir
                       </button>
                     </div>
                   </div>
 
-                  {editandoId === bebida.id && (
-                    <form className="bebidas-edit-panel" onSubmit={(e) => { e.preventDefault(); void handleSalvarEdicao(bebida.id); }}
-                      onKeyDown={(e) => { if (e.key === "Escape" && !ocupado) cancelarEdicao(); }}>
-                      <h4>Editar bebida</h4>
-                      {camposFormulario(edicao, setEdicao, `editar-${bebida.id}`)}
-                      <div className="bebidas-actions">
-                        <button className="bebidas-btn bebidas-btn-primary" type="submit" disabled={ocupado}>
-                          {operacao?.tipo === "edicao" && operacao.id === bebida.id ? "Salvando..." : "Salvar alterações"}
-                        </button>
-                        <button className="bebidas-btn bebidas-btn-secondary" type="button"
-                          onClick={cancelarEdicao} disabled={ocupado}>Cancelar</button>
-                      </div>
-                    </form>
-                  )}
 
                   <div className="bebidas-upload">
-                    <label className="bebidas-field" htmlFor={`imagem-${bebida.id}`}>
-                      <span>{bebida.imageUrl ? "Substituir imagem" : "Adicionar imagem"}</span>
-                      <input id={`imagem-${bebida.id}`} type="file" accept="image/jpeg,image/png,image/webp"
-                        disabled={ocupado}
-                        onChange={(e) => {
-                          const arquivo = e.target.files?.[0] ?? null;
-                          selecionarArquivo(bebida.id, arquivo);
-                          e.target.value = "";
-                        }} />
-                    </label>
-                    {arquivos[bebida.id] && (
-                      <div className="bebidas-cadastro-preview">
-                        <PreviewImagem arquivo={arquivos[bebida.id]} />
-                        <span>{arquivos[bebida.id].name}</span>
-                        <button className="bebidas-btn bebidas-btn-secondary" type="button"
-                          disabled={ocupado} onClick={() => removerArquivo(bebida.id)}>Remover seleção</button>
-                      </div>
-                    )}
                     <button className="bebidas-btn bebidas-btn-secondary" type="button"
-                      disabled={ocupado || !arquivos[bebida.id]}
-                      onClick={() => handleUploadImagem(bebida.id)}>
-                      {operacao?.tipo === "upload" && operacao.id === bebida.id ? "Enviando..." : "Enviar imagem"}
+                      disabled={bloquearTroca} onClick={() => abrir(bebida.id, "upload")}>
+                      {bebida.imageUrl ? "Substituir imagem" : "Adicionar imagem"}
                     </button>
                   </div>
                 </article>
