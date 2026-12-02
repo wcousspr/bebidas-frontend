@@ -1,5 +1,25 @@
 # React + TypeScript + Vite
 
+## Idempotência de cadastros administrativos
+
+O painel envia um UUID v4 em `Idempotency-Key` para `POST /api/bebidas` e `POST /api/categorias`. A API retorna o recurso criado em `201` e `200`, respectivamente. A consulta manual usa exclusivamente `POST /api/bebidas/recuperacao` ou `POST /api/categorias/recuperacao`, com o JWT atual, a mesma chave e o conteúdo original. O backend também possui rotas de criação e recuperação em lote, que ainda não têm formulário no painel.
+
+Se o resultado for incerto ou a API responder `idempotency-in-progress`, aguarde e preserve a chave e o conteúdo originais. Confirme que o backend compatível está disponível e consulte a rota de recuperação correspondente. O painel não reenvia automaticamente o POST de criação. Se o resultado continuar inconclusivo, confira o catálogo e reconcilie a tentativa manualmente.
+
+Cada intenção tem uma chave e um snapshot próprio. Antes do primeiro envio, o painel salva em `sessionStorage` a identidade validada por `GET /api/auth/me`, a operação, o UUID, o conteúdo original, o horário de início e o estado de recuperação. Enquanto houver imagem pendente de um cadastro confirmado, também salva o ID do recurso. O arquivo, a senha e o token adicional ficam fora desse registro. Após expiração da sessão ou logout, a tentativa volta a aparecer somente depois que a API confirmar a mesma identidade.
+
+A consulta retorna HTTP `200` com `state`, `confirmedAtUtc`, `expiresAtUtc`, `resourceIds` e `snapshot`. Em `confirmed`, o painel valida o comprovante histórico e seu ID. Em `confirmed-expired`, aceita `snapshot: null` e usa o ID confirmado. O servidor determina a expiração após 48 horas e preserva as referências no tombstone. O relógio local fica restrito ao registro do horário da tentativa. Tentativas válidas do formato anterior continuam consultáveis, inclusive as que foram marcadas como expiradas.
+
+Timeout, falha de rede, comprovante inválido e `503 idempotency-outcome-unknown` preservam a tentativa. A ausência de confirmação pode ocorrer mesmo após um cadastro bem-sucedido. `409 idempotency-in-progress` permite nova consulta manual. `409 idempotency-key-reused` exige conferência do catálogo. Uma rejeição da consulta, inclusive `404` ou `405` de uma API incompatível, mantém a tentativa e sua chave. O abandono só é liberado após atualizar o catálogo e confirmar o risco de duplicação. Um novo cadastro exige outra ação explícita.
+
+Os erros de protocolo `400 idempotency-key-required` e `idempotency-key-invalid` têm mensagem própria. Validação de campos e `413 idempotency-response-too-large` preservam o formulário para correção. Uma rejeição durante a recuperação mantém a tentativa original, inclusive em `401` e `403`. O painel nunca dispara uma escrita como resposta automática a um erro.
+
+Se o armazenamento da aba falhar, o painel informa que a recuperação vale enquanto a página estiver aberta. `sessionStorage` permite recarregar a mesma aba, mas o fechamento definitivo da aba pode perder o estado.
+
+Quando o cadastro tem imagem, o painel usa o ID confirmado para ler o detalhe administrativo. Divergências e comprovantes expirados exigem revisão antes do envio. O upload é protegido pelo `If-Match` da representação atual. Se o recurso tiver sido excluído, a criação continua confirmada e o upload fica bloqueado. Após recarregar, é necessário selecionar o arquivo de novo.
+
+Publique o backend atualizado, com as novas rotas e as migrations existentes, antes do frontend. Valide os cadastros com `Idempotency__RequireKey=false` e depois com `true` em ambiente controlado. O cliente envia a chave nos dois modos. A consulta atual usa somente a rota de recuperação, inclusive durante rollback. A barreira operacional contra escritas durante rollback continua necessária para abas antigas e clientes anteriores. O ensaio local foi concluído na Etapa 123.5.4. A comprovação da barreira com os destinos e identidades efetivos de produção ainda depende do operador. O AUD-03 permanece aberto até a publicação coordenada e a validação em produção.
+
 ## Concorrência otimista no painel
 
 Ao abrir uma edição, confirmação de exclusão ou envio de imagem, o painel faz um GET autenticado com `Cache-Control` de resposta `no-store` e lê o JSON e a ETag da mesma resposta.
@@ -32,6 +52,8 @@ Quando o cadastro ou PUT foi confirmado e a consulta ou o upload falhou, o paine
 ### Testes locais
 
 Execute `npm test` com Google Chrome instalado. Use `CDB_TEST_BROWSER=msedge` para Microsoft Edge ou `CDB_TEST_BROWSER_PATH` para informar o executável de um Chromium local. Os testes usam Playwright Core com API simulada em loopback, CORS real e um arquivo de imagem de teste. O checkout valida o link gerado sem abri-lo. As suítes do backend devem usar o fixture SQL Server Developer descartável documentado naquele repositório.
+
+A Etapa 123.5.4 aprovou **52 testes de frontend** e **164 testes de backend** com a configuração completa, totalizando **216 testes permanentes**. O CI atual do backend não provisiona o fixture `CDB_ADMIN_TEST_SQL` necessário para 52 casos. A aprovação do CI não substitui a execução completa das suítes. A automação completa fica para a Etapa 126.
 
 ## Referência do template Vite
 

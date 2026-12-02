@@ -7,6 +7,7 @@ type SessionStatus = "checking" | "authenticated" | "anonymous" | "temporary-err
 interface AuthContextType {
   status: SessionStatus;
   request: AdminRequest | null;
+  adminId: string | null;
   message: string | null;
   storageWarning: string | null;
   retryRestoration: () => void;

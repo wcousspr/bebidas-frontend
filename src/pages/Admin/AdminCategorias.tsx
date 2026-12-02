@@ -4,15 +4,19 @@ import {
   getCategorias,
   getCategoriaEdicao,
   criarCategoria,
+  recuperarCategoria,
   atualizarCategoria,
   excluirCategoria,
   type Categoria,
 } from "../../services/categoriasService";
 
-import { needsVersionReview } from "../../services/adminRequest";
+import { AdminError, adminErrorMessage, needsVersionReview } from "../../services/adminRequest";
+import { EXPIRED_RECEIPT } from "../../services/creationAttempt";
 import { AdminVersionPanel, VersionReview } from "./AdminVersionPanel";
 import { useEditSnapshot } from "./useEditSnapshot";
 import "./AdminCategorias.css";
+import { CreationRecovery } from "./CreationRecovery";
+import { useCatalogCreation } from "./useCatalogCreation";
 
 const listaVazia: Categoria[] = [];
 
@@ -27,6 +31,7 @@ export default function AdminCategorias() {
   const [busca, setBusca] = useState("");
   const [mostrarFormulario, setMostrarFormulario] = useState(false);
   const versions = useEditSnapshot(getCategoriaEdicao);
+  const creation = useCatalogCreation("categoria", criarCategoria, recuperarCategoria);
   const { workspace } = versions;
   const bloquearTroca = ocupado || !!workspace?.reviewing;
   const [nomeEditado, setNomeEditado] = useState("");
@@ -96,18 +101,32 @@ export default function AdminCategorias() {
     });
   }
 
-  function handleSubmit(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault();
+  function cadastrar(recuperar: boolean) {
     return executar("cadastro", undefined, async (request, current) => {
       const nomeLimpo = nome.trim();
-      if (!nomeValido(nomeLimpo)) return;
-      await criarCategoria(nomeLimpo, request);
-      if (!current()) return;
+      if (!recuperar && (creation.blocked || !nomeValido(nomeLimpo))) return;
+      const result = await creation.run(request, current, recuperar ? undefined : { payload: { name: nomeLimpo } });
+      if (!result || !current()) return;
       setNome("");
       setMostrarFormulario(false);
-      setSuccess("Categoria cadastrada com sucesso!");
-      await refresh();
+      setSuccess(result.receiptExpired ? EXPIRED_RECEIPT : "Categoria cadastrada com sucesso!");
+      if (recuperar) {
+        try {
+          await getCategoriaEdicao(result.id, request);
+        } catch (error) {
+          if (!current()) return;
+          setError(error instanceof AdminError && error.status === 404
+            ? "O cadastro está confirmado, mas a categoria não está mais disponível."
+            : "Não foi possível consultar a categoria atual. " + adminErrorMessage(error));
+        }
+      }
+      if (current()) await refresh();
     });
+  }
+
+  function handleSubmit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    void cadastrar(false);
   }
 
   return (
@@ -126,7 +145,7 @@ export default function AdminCategorias() {
             setMostrarFormulario((anterior) => !anterior);
             limparMensagens();
           }}
-          disabled={bloquearTroca || !data}
+          disabled={bloquearTroca || !data || creation.blocked}
           aria-expanded={mostrarFormulario}
           aria-controls="ac-formulario"
         >
@@ -143,6 +162,7 @@ export default function AdminCategorias() {
           onClick={reconciliar}>Consultar dados atualizados</button>
       )}
       {loading && <p role="status">Carregando categorias...</p>}
+      <CreationRecovery {...creation} busy={ocupado} recover={() => void cadastrar(true)} refresh={refresh} />
 
       {mostrarFormulario && (
         <section className="ac-panel" id="ac-formulario">
@@ -160,11 +180,11 @@ export default function AdminCategorias() {
                 minLength={2}
                 maxLength={100}
                 required
-                disabled={ocupado}
+                disabled={ocupado || creation.blocked}
               />
             </div>
             <div className="ac-actions">
-              <button type="submit" className="ac-button ac-button-primary" disabled={ocupado}>
+              <button type="submit" className="ac-button ac-button-primary" disabled={ocupado || creation.blocked}>
                 {operacao?.tipo === "cadastro" ? "Salvando..." : "Cadastrar categoria"}
               </button>
               <button type="button" className="ac-button ac-button-secondary" disabled={ocupado} onClick={fecharCadastro}>

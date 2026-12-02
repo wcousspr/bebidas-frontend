@@ -11,7 +11,10 @@ let api, frontend, browser, context, page, origin;
 before(async () => {
   api = await startApi();
   process.env.VITE_API_URL = api.origin;
-  frontend = await createServer({ server: { host: "127.0.0.1", port: 0 } });
+  frontend = await createServer({
+    cacheDir: "node_modules/.vite-tests/cart-estimated-total",
+    server: { host: "127.0.0.1", port: 0 },
+  });
   await frontend.listen();
   origin = new URL(frontend.resolvedUrls.local[0]).origin;
   browser = await chromium.launch(process.env.CDB_TEST_BROWSER_PATH

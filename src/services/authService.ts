@@ -18,15 +18,19 @@ export async function verifyAdminSession(token: string, signal: AbortSignal) {
   if (response.status === 403) throw new InvalidAdminSession("Você não possui permissão de administrador.");
   if (!response.ok) throw new Error("Não foi possível verificar sua sessão.");
 
-  const profile: { roles?: unknown } | null = await response.json().catch(() => {
+  const profile: { id?: unknown; roles?: unknown } | null = await response.json().catch(() => {
     throw new Error("Não foi possível verificar sua sessão.");
   });
   if (!Array.isArray(profile?.roles) || !profile.roles.includes("Admin")) {
     throw new InvalidAdminSession("Você não possui permissão de administrador.");
   }
+  if (typeof profile.id !== "string" || !profile.id.trim() || profile.id.length > 450) {
+    throw new Error("Não foi possível identificar a sessão administrativa.");
+  }
+  return profile.id;
 }
 
-export async function loginAdmin(credentials: LoginCredentials, signal: AbortSignal): Promise<string> {
+export async function loginAdmin(credentials: LoginCredentials, signal: AbortSignal) {
   const response = await fetch(`${API_URL}/api/auth/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -44,6 +48,6 @@ export async function loginAdmin(credentials: LoginCredentials, signal: AbortSig
     throw new Error("Não foi possível validar sua sessão.");
   }
 
-  await verifyAdminSession(result.token, signal);
-  return result.token;
+  const adminId = await verifyAdminSession(result.token, signal);
+  return { token: result.token, adminId };
 }
