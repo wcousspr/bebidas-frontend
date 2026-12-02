@@ -1,6 +1,7 @@
 ﻿import { AdminError, getAdminData, type AdminRequest } from "./adminRequest";
 import { invalidateCatalog } from "./product";
 import { getEditSnapshot, versionHeaders, type EditSnapshot } from "./adminSnapshot";
+import { recoverCreation, submitCreation } from "./catalogCreation";
 
 export interface Bebida {
   id: number;
@@ -41,22 +42,21 @@ function isBebidaEdicao(value: unknown): value is BebidaEdicao {
     (data.imageUrl === null || typeof data.imageUrl === "string");
 }
 
-export function getBebidaEdicao(id: number, request: AdminRequest, signal: AbortSignal) {
+export function getBebidaEdicao(id: number, request: AdminRequest, signal?: AbortSignal) {
   return getEditSnapshot("/api/bebidas/" + id, id, request, signal, isBebidaEdicao);
 }
 
-export async function criarBebida(bebida: CreateBebida, request: AdminRequest): Promise<number | null> {
-  const result = await request("/api/bebidas", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(bebida),
-  }, { json: true });
-  invalidateCatalog();
-  if (typeof result === "object" && result !== null && "id" in result &&
-    typeof result.id === "number" && Number.isSafeInteger(result.id) && result.id > 0) {
-    return result.id;
-  }
-  return null;
+export function criarBebida(bebida: CreateBebida, key: string, request: AdminRequest) {
+  return submitCreation("/api/bebidas", bebida, key, request, (data) => validDrinkReceipt(data, bebida));
+}
+
+export function recuperarBebida(bebida: CreateBebida, key: string, request: AdminRequest) {
+  return recoverCreation("/api/bebidas", bebida, key, request, (data) => validDrinkReceipt(data, bebida));
+}
+
+function validDrinkReceipt(data: Record<string, unknown>, bebida: CreateBebida) {
+  return data.price === bebida.price && data.quantity === bebida.quantity &&
+    typeof data.category === "string" && (data.description ?? null) === (bebida.description ?? null);
 }
 
 export async function uploadImagemBebida(snapshot: EditSnapshot<BebidaEdicao>, arquivo: File, request: AdminRequest) {

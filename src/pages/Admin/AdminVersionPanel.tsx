@@ -35,13 +35,14 @@ function competingChange(field: VersionField) {
     field.current !== field.original && field.current !== field.draft;
 }
 
-export function VersionReview({ fields, editing, disabled, acceptLabel, accept, discard }: {
+export function VersionReview({ fields, editing, disabled, acceptLabel, accept, discard, originalLabel = "Original" }: {
   fields: VersionField[];
   editing: boolean;
   disabled: boolean;
   acceptLabel: string;
   accept: (keepDraft: Set<string>) => void;
   discard?: () => void;
+  originalLabel?: string;
 }) {
   const [choices, setChoices] = useState<Record<string, string>>({});
   const choiceId = useId();
@@ -67,7 +68,7 @@ export function VersionReview({ fields, editing, disabled, acceptLabel, accept, 
         <div className="admin-version-field" key={field.key}>
           <strong>{field.label}</strong>
           <dl>
-            <div><dt>Original</dt><dd>{field.original || "Vazio"}</dd></div>
+            <div><dt>{originalLabel}</dt><dd>{field.original || "Vazio"}</dd></div>
             {field.draft !== undefined && <div><dt>Rascunho</dt><dd>{field.draft || "Vazio"}</dd></div>}
             <div><dt>Atual</dt><dd>{field.current || "Vazio"}</dd></div>
           </dl>

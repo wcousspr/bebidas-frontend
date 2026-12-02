@@ -1,6 +1,7 @@
 ﻿import { AdminError, getAdminData, type AdminRequest } from "./adminRequest";
 import { invalidateCatalog } from "./product";
 import { getEditSnapshot, versionHeaders, type EditSnapshot } from "./adminSnapshot";
+import { recoverCreation, submitCreation } from "./catalogCreation";
 
 export interface Categoria {
   id: number;
@@ -11,7 +12,7 @@ function isCategoria(value: unknown): value is Categoria {
   return !!value && typeof value === "object" && "name" in value && typeof value.name === "string";
 }
 
-export function getCategoriaEdicao(id: number, request: AdminRequest, signal: AbortSignal) {
+export function getCategoriaEdicao(id: number, request: AdminRequest, signal?: AbortSignal) {
   return getEditSnapshot("/api/categorias/" + id, id, request, signal, isCategoria);
 }
 
@@ -21,13 +22,12 @@ export async function getCategorias(signal: AbortSignal): Promise<Categoria[]> {
   return data;
 }
 
-export async function criarCategoria(nome: string, request: AdminRequest) {
-  await request("/api/categorias", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name: nome }),
-  });
-  invalidateCatalog();
+export function criarCategoria(payload: { name: string }, key: string, request: AdminRequest) {
+  return submitCreation("/api/categorias", payload, key, request, () => true);
+}
+
+export function recuperarCategoria(payload: { name: string }, key: string, request: AdminRequest) {
+  return recoverCreation("/api/categorias", payload, key, request, () => true);
 }
 
 export async function atualizarCategoria(snapshot: EditSnapshot<Categoria>, nome: string, request: AdminRequest) {

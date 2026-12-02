@@ -15,7 +15,7 @@ export function versionHeaders(etag: string) {
 }
 
 export async function getEditSnapshot<T extends { id: number }>(
-  path: string, id: number, request: AdminRequest, signal: AbortSignal,
+  path: string, id: number, request: AdminRequest, signal: AbortSignal | undefined,
   isData: (value: unknown) => value is T,
 ): Promise<EditSnapshot<T>> {
   const result = await request(path + "/edicao", { signal }, { editSnapshot: true });

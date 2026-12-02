@@ -1,6 +1,6 @@
 import { invalidateCatalog } from "./product";
 
-type ResponseOptions = { json?: boolean; editSnapshot?: boolean; conflict?: string };
+type ResponseOptions = { json?: boolean; receipt?: boolean; editSnapshot?: boolean; conflict?: string };
 export type AdminRequest = (
   endpoint: string, options: RequestInit, responseOptions?: ResponseOptions,
 ) => Promise<unknown>;
@@ -25,14 +25,16 @@ export class AdminError extends Error {
   readonly unknownOutcome: boolean;
   readonly status?: number;
   readonly invalidPrecondition: boolean;
+  readonly problemType?: string;
 
-  constructor(message: string, unknownOutcome = false, status?: number, invalidPrecondition = false) {
+  constructor(message: string, unknownOutcome = false, status?: number, invalidPrecondition = false, problemType?: string) {
     super(unknownOutcome
       ? message + " O resultado da operação é desconhecido. Consulte os dados atualizados antes de repetir."
       : message);
     this.unknownOutcome = unknownOutcome;
     this.status = status;
     this.invalidPrecondition = invalidPrecondition;
+    this.problemType = problemType;
   }
 }
 
@@ -67,7 +69,7 @@ function validationMessage(problem: { errors?: unknown } | null) {
 async function send(
   endpoint: string,
   options: RequestInit,
-  { json, editSnapshot, conflict }: ResponseOptions,
+  { json, receipt, editSnapshot, conflict }: ResponseOptions,
   session?: { isCurrent: () => boolean; expire: () => void },
 ) {
   const write = !!options.method && options.method !== "GET";
@@ -92,30 +94,32 @@ async function send(
   checkSession();
   if (response.status === 401) {
     session?.expire();
-    throw new AdminError(SESSION_EXPIRED);
+    throw new AdminError(SESSION_EXPIRED, false, 401);
   }
   if (!response.ok) {
     const status = response.status;
-    const problem = status === 400 ? await response.json().catch(() => null) : null;
-    const invalidPrecondition = problem?.type === "urn:codigo-dos-bares:problem:invalid-if-match";
+    const problem = status === 400 || receipt ? await response.json().catch(() => null) : null;
+    const problemType = typeof problem?.type === "string" ? problem.type : undefined;
+    const invalidPrecondition = problemType === "urn:codigo-dos-bares:problem:invalid-if-match";
     const message = invalidPrecondition ? "A versão enviada é inválida. Consulte os dados de edição novamente."
       : status === 400 ? validationMessage(problem)
       : (status === 409 && conflict) || messages[status] || "Não foi possível concluir a solicitação.";
     checkSession();
-    throw new AdminError(message, write && (status >= 500 || status === 408), status, invalidPrecondition);
+    throw new AdminError(message, write && (status >= 500 || status === 408), status, invalidPrecondition, problemType);
   }
-  if (!json && !editSnapshot) return;
+  if (!json && !receipt && !editSnapshot) return;
   let body: unknown;
   try {
     body = await response.json();
   } catch {
     checkSession();
-    if (write) return null; // The 2xx already confirmed the write.
+    if (receipt) return null;
     throw new AdminError(timeout.aborted
       ? "A consulta demorou mais que o esperado."
       : "Não foi possível ler os dados retornados pelo serviço.");
   }
   checkSession();
+  if (receipt) return { data: body, status: response.status };
   return editSnapshot ? { data: body, etag: response.headers.get("ETag") } : body;
 }
 

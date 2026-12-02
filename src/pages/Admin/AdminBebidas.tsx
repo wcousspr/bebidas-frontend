@@ -4,6 +4,7 @@ import ProductImage from "../../components/ProductImage";
 import { getCategorias, type Categoria } from "../../services/categoriasService";
 import {
   criarBebida,
+  recuperarBebida,
   getBebidas,
   getBebidaEdicao,
   uploadImagemBebida,
@@ -14,11 +15,14 @@ import {
   type CreateBebida,
 } from "../../services/bebidasService";
 
-import { needsVersionReview, type AdminRequest } from "../../services/adminRequest";
+import { AdminError, adminErrorMessage, needsVersionReview, type AdminRequest } from "../../services/adminRequest";
+import { EXPIRED_RECEIPT } from "../../services/creationAttempt";
 import type { EditSnapshot } from "../../services/adminSnapshot";
 import { AdminVersionPanel, VersionReview, type VersionField } from "./AdminVersionPanel";
 import { useEditSnapshot } from "./useEditSnapshot";
 import "./AdminBebidas.css";
+import { CreationRecovery } from "./CreationRecovery";
+import { useCatalogCreation } from "./useCatalogCreation";
 
 type Formulario = {
   name: string;
@@ -166,6 +170,7 @@ export default function AdminBebidas() {
   const [edicao, setEdicao] = useState<Formulario>(formularioVazio);
 
   const versions = useEditSnapshot(getBebidaEdicao);
+  const creation = useCatalogCreation("bebida", criarBebida, recuperarBebida);
   const { workspace } = versions;
   const [arquivoEdicao, setArquivoEdicao] = useState<File | null>(null);
   const bloquearTroca = ocupado || !!arquivoEdicao || !!workspace?.reviewing;
@@ -207,7 +212,7 @@ export default function AdminBebidas() {
   }
 
   async function enviarImagem(snapshot: EditSnapshot<BebidaEdicao>, arquivo: File,
-    request: AdminRequest, current: () => boolean, mensagem: string) {
+    request: AdminRequest, current: () => boolean, mensagem: string, onSent?: () => void) {
     try {
       await uploadImagemBebida(snapshot, arquivo, request);
     } catch (err) {
@@ -217,25 +222,32 @@ export default function AdminBebidas() {
       return;
     }
     if (!current()) return;
+    onSent?.();
     fecharOperacao();
     setSuccess(mensagem);
   }
 
-  async function prepararUpload(esperado: BebidaEdicao, arquivo: File, request: AdminRequest,
-    current: () => boolean, confirmado: string, concluido: string) {
+  async function prepararUpload(esperado: BebidaEdicao, arquivo: File | null, request: AdminRequest,
+    current: () => boolean, confirmado: string, concluido: string, onSent?: () => void, reciboExpirado = false) {
     setArquivoEdicao(arquivo);
     await versions.consult({
       id: esperado.id, mode: "upload", original: esperado, loading: true, reviewing: true, confirmed: confirmado,
     }, async (snapshot) => {
       if (!current()) return;
-      if (chavesEdicao.some((chave) => esperado[chave] !== snapshot.data[chave]) ||
-        esperado.imageUrl !== snapshot.data.imageUrl) {
+      const mudou = chavesEdicao.some((chave) => esperado[chave] !== snapshot.data[chave]) ||
+        esperado.imageUrl !== snapshot.data.imageUrl;
+      if (mudou || reciboExpirado) {
         versions.showLatest(snapshot);
-        setError("A bebida mudou após a gravação. Revise a versão atual antes de enviar a imagem.");
+        setError(mudou ? "A bebida mudou após a gravação. Revise a versão atual antes de enviar a imagem."
+          : "O comprovante expirou. Revise a versão atual da bebida antes de enviar a imagem.");
         return;
       }
       versions.accept(snapshot);
-      await enviarImagem(snapshot, arquivo, request, current, concluido);
+      if (arquivo) await enviarImagem(snapshot, arquivo, request, current, concluido, onSent);
+    }, (error) => {
+      if (current() && error instanceof AdminError && error.status === 404) {
+        setError("O cadastro está confirmado, mas a bebida não está mais disponível para envio de imagem.");
+      }
     });
   }
 
@@ -248,28 +260,63 @@ export default function AdminBebidas() {
     }
   }
 
-  function handleCadastrar(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  function cadastrar(recuperar: boolean) {
     return executar("cadastro", undefined, async (request, current) => {
-      const dados = validar(cadastro);
-      if (!dados) return;
-      const id = await criarBebida(dados, request);
-      if (!current()) return;
+      if (!recuperar && creation.blocked) return;
+      const dados = recuperar ? null : validar(cadastro);
+      if (!recuperar && !dados) return;
+      const result = await creation.run(request, current, dados
+        ? { payload: dados, imagePending: !!imagemCadastro } : undefined);
+      if (!result || !current()) return;
+      const { id, attempt, receiptExpired } = result;
+      const confirmado = receiptExpired ? EXPIRED_RECEIPT : "Bebida cadastrada com sucesso.";
       setCadastro(formularioVazio);
       setImagemCadastro(null);
       setMostrarCadastro(false);
 
-      if (imagemCadastro && id !== null) {
-        await prepararUpload({ ...dados, id, description: dados.description ?? null, imageUrl: null },
-          imagemCadastro, request, current, "Bebida cadastrada com sucesso.", "Bebida e imagem cadastradas com sucesso!");
+      if (imagemCadastro && attempt.imagePending) {
+        await prepararUpload({ ...attempt.payload, id, description: attempt.payload.description ?? null, imageUrl: null },
+          imagemCadastro, request, current, confirmado, "Bebida e imagem cadastradas com sucesso!",
+          creation.forget, receiptExpired);
       } else {
-        setSuccess("Bebida cadastrada com sucesso!");
-        if (imagemCadastro) {
-          setError("A API não retornou o identificador da bebida cadastrada. Localize a bebida na lista para selecionar e enviar a imagem.");
+        if (!receiptExpired || !attempt.imagePending) setSuccess(receiptExpired ? confirmado : "Bebida cadastrada com sucesso!");
+        if (recuperar) {
+          try {
+            await getBebidaEdicao(id, request);
+          } catch (error) {
+            if (!current()) return;
+            if (error instanceof AdminError && error.status === 404) {
+              if (receiptExpired) setSuccess(confirmado);
+              setError("O cadastro está confirmado, mas a bebida não está mais disponível.");
+              if (attempt.imagePending) creation.forget();
+            } else {
+              setError("Não foi possível consultar a bebida atual. " + adminErrorMessage(error));
+            }
+          }
         }
       }
       if (current()) await consultaBebidas.refresh();
     });
+  }
+
+  function handleCadastrar(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void cadastrar(false);
+  }
+
+  const cadastroConfirmado = creation.state.phase === "confirmed" && creation.state.attempt.imagePending
+    ? creation.state : null;
+  const revisarDadosEsperados = workspace?.mode === "upload" && workspace.id === cadastroConfirmado?.id &&
+    !!cadastroConfirmado.receiptExpired && !workspace.snapshot;
+
+  function retomarImagem() {
+    if (!cadastroConfirmado) return;
+    const { attempt, id, receiptExpired } = cadastroConfirmado;
+    void executar("upload", id, (request, current) => prepararUpload(
+      { ...attempt.payload, id, description: attempt.payload.description ?? null, imageUrl: null },
+      null, request, current, receiptExpired ? EXPIRED_RECEIPT : "Bebida cadastrada com sucesso.",
+      "Imagem enviada com sucesso!", undefined, receiptExpired,
+    ));
   }
 
   function salvarOperacao(event: FormEvent<HTMLFormElement>) {
@@ -301,7 +348,8 @@ export default function AdminBebidas() {
           fecharOperacao();
           setSuccess("Bebida excluída com sucesso!");
         } else if (arquivoEdicao) {
-          await enviarImagem(snapshot, arquivoEdicao, request, current, "Imagem enviada com sucesso!");
+          await enviarImagem(snapshot, arquivoEdicao, request, current, "Imagem enviada com sucesso!",
+            cadastroConfirmado?.id === id ? creation.forget : undefined);
           if (current()) await consultaBebidas.refresh();
         }
       } catch (err) {
@@ -385,7 +433,7 @@ export default function AdminBebidas() {
           <p>Cadastre e organize os produtos da distribuidora.</p>
         </div>
         <button className="bebidas-btn bebidas-btn-primary" type="button" id="nova-bebida" aria-expanded={mostrarCadastro}
-          disabled={bloquearTroca || categorias.length === 0}
+          disabled={bloquearTroca || creation.blocked || categorias.length === 0}
           onClick={() => {
             if (mostrarCadastro) {
               setMostrarCadastro(false);
@@ -408,6 +456,10 @@ export default function AdminBebidas() {
       )}
       {operacao && <p role="status">Processando operação…</p>}
       {loading && <p role="status">Carregando produtos e categorias...</p>}
+      <CreationRecovery {...creation} busy={ocupado || (!!cadastroConfirmado && bloquearTroca)} recover={() => void cadastrar(true)}
+        refresh={consultaBebidas.refresh}
+        resumeImage={cadastroConfirmado && !(workspace?.mode === "upload" && workspace.id === cadastroConfirmado.id)
+          ? retomarImagem : undefined} />
 
       {!loading && !erroCarregamento && categorias.length === 0 && (
         <p className="bebidas-alert bebidas-alert-error">Cadastre uma categoria antes de adicionar bebidas.</p>
@@ -422,7 +474,7 @@ export default function AdminBebidas() {
               document.getElementById("nova-bebida")?.focus();
             }
           }}>
-            {camposFormulario(cadastro, setCadastro, "cadastro")}
+            {camposFormulario(cadastro, setCadastro, "cadastro", ocupado || creation.blocked)}
 
               <div className="bebidas-cadastro-imagem">
                 <label
@@ -435,7 +487,7 @@ export default function AdminBebidas() {
                     id="imagem-cadastro"
                     type="file"
                     accept="image/jpeg,image/png,image/webp"
-                    disabled={ocupado}
+                    disabled={ocupado || creation.blocked}
                     onChange={(e) => {
                       const arquivo = e.target.files?.[0] ?? null;
                       selecionarImagem(arquivo, setImagemCadastro);
@@ -451,7 +503,7 @@ export default function AdminBebidas() {
                     <button
                       type="button"
                       className="bebidas-btn bebidas-btn-secondary"
-                      disabled={ocupado}
+                      disabled={ocupado || creation.blocked}
                       onClick={() => selecionarImagem(null, setImagemCadastro)}
                     >
                       Remover imagem
@@ -467,7 +519,7 @@ export default function AdminBebidas() {
               </div>
 
             <div className="bebidas-actions">
-              <button className="bebidas-btn bebidas-btn-primary" type="submit" disabled={ocupado}>
+              <button className="bebidas-btn bebidas-btn-primary" type="submit" disabled={ocupado || creation.blocked}>
                 {operacao?.tipo === "cadastro"
                   ? "Processando cadastro..."
                   : "Cadastrar bebida"}
@@ -496,7 +548,8 @@ export default function AdminBebidas() {
           {workspace.original && (
             <form onSubmit={salvarOperacao}>
               {workspace.mode === "edit" ? camposFormulario(edicao, setEdicao, "editar", ocupado || workspace.reviewing) : (
-                <p><strong>{workspace.original.name}</strong> (#{workspace.id}) · {formatarMoeda(workspace.original.price)}
+                <p>{revisarDadosEsperados && "Dados esperados do cadastro: "}
+                  <strong>{workspace.original.name}</strong> (#{workspace.id}) · {formatarMoeda(workspace.original.price)}
                   {" · "}{workspace.original.quantity} em estoque · Categoria #{workspace.original.categoryId}
                   {workspace.original.description && <> · {workspace.original.description}</>}</p>
               )}
@@ -547,6 +600,7 @@ export default function AdminBebidas() {
           )}
           {workspace.latest && workspace.original && (
             <VersionReview editing={workspace.mode === "edit"} disabled={ocupado}
+              originalLabel={revisarDadosEsperados ? "Esperado no cadastro" : undefined}
               fields={compararBebida(workspace.original, workspace.latest.data,
                 workspace.mode === "edit" ? valoresComparaveis(edicao, workspace.original) : undefined,
                 workspace.mode === "edit" ? arquivoEdicao : undefined)}

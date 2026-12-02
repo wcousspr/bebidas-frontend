@@ -11,7 +11,7 @@ const STORAGE_CLEAR_FAILED = "Não foi possível apagar a sessão salva. Feche e
 
 type SessionState =
   | { status: "checking" | "temporary-error"; token: string; message?: string }
-  | { status: "authenticated"; request: AdminRequest }
+  | { status: "authenticated"; request: AdminRequest; adminId: string }
   | { status: "anonymous"; message?: string };
 
 function restoreState(): { session: SessionState; warning: string | null } {
@@ -46,7 +46,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  const activateSession = useCallback((token: string, warning: string | null) => {
+  const activateSession = useCallback((token: string, adminId: string, warning: string | null) => {
     const identity = {};
     activeSession.current = identity;
     const request = createAdminRequest(
@@ -54,7 +54,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       () => activeSession.current === identity,
       () => endSession(SESSION_EXPIRED),
     );
-    setAuth({ session: { status: "authenticated", request }, warning });
+    setAuth({ session: { status: "authenticated", request, adminId }, warning });
   }, [endSession]);
 
   useEffect(() => {
@@ -79,8 +79,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     async function restore() {
       try {
-        await verifyAdminSession(token, controller.signal);
-        if (operation.current === controller) activateSession(token, null);
+        const adminId = await verifyAdminSession(token, controller.signal);
+        if (operation.current === controller) activateSession(token, adminId, null);
       } catch (error) {
         if (operation.current !== controller) return;
         if (error instanceof InvalidAdminSession) {
@@ -107,9 +107,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const controller = new AbortController();
     operation.current = controller;
     try {
-      const token = await loginAdmin(credentials, controller.signal);
+      const { token, adminId } = await loginAdmin(credentials, controller.signal);
       if (operation.current === controller) {
-        activateSession(token, saveAdminToken(token) ? null : STORAGE_WRITE_FAILED);
+        activateSession(token, adminId, saveAdminToken(token) ? null : STORAGE_WRITE_FAILED);
       }
     } catch (error) {
       if (operation.current === controller) throw error;
@@ -128,6 +128,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     <AuthContext.Provider value={{
       status: session.status,
       request: session.status === "authenticated" ? session.request : null,
+      adminId: session.status === "authenticated" ? session.adminId : null,
       message: "message" in session ? session.message ?? null : null,
       storageWarning: warning,
       retryRestoration,
